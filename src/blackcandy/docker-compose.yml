@@ -1,0 +1,214 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Black Candy 3.2.2 is a
+    # self-hosted music streaming
+    # server for a trusted LAN:
+    # browse your library, stream
+    # to the browser and to the
+    # free Black Candy mobile
+    # apps, build playlists and
+    # manage users. Open
+    # http://<NAS>:19163 after
+    # install. Packaged unmodified
+    # from the upstream image
+    # blackcandy/blackcandy:3.2.2
+    # (version-pinned for amd64
+    # and arm64, verified from
+    # the Docker Hub API), not
+    # latest. Licence: MIT
+    # (upstream LICENSE bundled
+    # verbatim as
+    # upstream-LICENSE.txt).
+    # Black Candy is a project
+    # of Ed Chao and the name is
+    # not used to endorse this
+    # package.
+    image: blackcandy/blackcandy:3.2.2
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The app data folder's data
+    # subfolder holds storage
+    # (the SQLite library
+    # database, settings and the
+    # generated admin password)
+    # and media (your music
+    # files). The image stores
+    # everything that must
+    # persist under /rails/storage
+    # (upstream README), so that
+    # folder is mounted there.
+    # An empty folder is safe:
+    # the wrapper below creates
+    # the secrets and Rails
+    # creates and migrates the
+    # database on first start
+    # (verified live). Deleting
+    # the data folder deletes
+    # the library, the settings
+    # and the generated password
+    # (fresh ones are generated
+    # on the next start).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/storage:/rails/storage
+      - /Volume1/DockerAppData/__APP_ID__/data/media:/media
+    # Web UI and streaming API
+    # only: <NAS>:19163 (80
+    # inside the container, the
+    # only published port).
+    # Authentication, verified
+    # live: upstream seeds a
+    # fixed admin
+    # (admin@admin.com /
+    # foobar) on first start,
+    # so this package never
+    # lets an instance start
+    # with it. The wrapper
+    # below generates a random
+    # 32-hex-character admin
+    # password on first start
+    # into data/storage/
+    # admin_password.txt (mode
+    # 600, never printed to
+    # the log) and replaces the
+    # seeded password with it
+    # before the server first
+    # answers; restarts reuse
+    # that file and never reset
+    # the password (verified
+    # live: foobar refused,
+    # generated password
+    # accepted, still accepted
+    # after a restart). Sign in
+    # as admin@admin.com with
+    # that password; only the
+    # admin creates further
+    # users. The connection is
+    # unencrypted HTTP, so use
+    # it only on a trusted LAN
+    # and never expose port
+    # 19163 to the internet.
+    ports:
+      - "19163:80"
+    # MEDIA_PATH points the
+    # library at the media
+    # folder above; drop music
+    # files there and set the
+    # library path in Settings.
+    # No secret is written in
+    # this file: the wrapper
+    # below generates the admin
+    # password and SECRET_KEY_BASE
+    # into the app data folder
+    # and passes them to the
+    # server at start.
+    # Third-party API disclosure:
+    # this package sends no
+    # telemetry and performs no
+    # update check. The only
+    # external service is
+    # Discogs (api.discogs.com)
+    # for cover art, and only if
+    # you enter a Discogs token
+    # in Settings; with no token
+    # configured nothing is sent
+    # anywhere. The mobile apps
+    # connect to this NAS only.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - MEDIA_PATH=/media
+    # user: "1000:1000" is the
+    # image's own unprivileged
+    # app user (Dockerfile:
+    # adduser -u 1000 -S app);
+    # the upstream README
+    # documents running as an
+    # arbitrary user. The
+    # upstream entrypoint drops
+    # from root to that user
+    # with gosu when started as
+    # root, so starting as
+    # 1000:1000 skips the root
+    # phase entirely. No root
+    # exemption is needed.
+    # Note: the VM test stack
+    # cannot run uid 1000
+    # (crun setresgid), so the
+    # live boot check ran the
+    # same wrapper as root with
+    # the gosu step bypassed;
+    # see research/
+    # terramaster-apps-577.md.
+    user: "1000:1000"
+    # The wrapper generates the
+    # first-start secrets into
+    # the app data folder, runs
+    # the database prepare (which
+    # seeds the fixed admin on a
+    # fresh database), replaces
+    # that password with the
+    # generated one, and then
+    # hands over to the image's
+    # own entrypoint unmodified
+    # (it re-runs the no-op
+    # prepare and starts the
+    # server). The generated
+    # password is 32 hex
+    # characters (16 random
+    # bytes, above the upstream
+    # 6-character minimum); the
+    # generated SECRET_KEY_BASE
+    # is 128 hex characters and
+    # is reused across restarts
+    # instead of being
+    # re-randomised on every
+    # start (which would
+    # invalidate all sessions).
+    # No secret is logged.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        cd /rails
+        mkdir -p /rails/storage
+        RESET_ADMIN=0
+        if [ ! -s /rails/storage/admin_password.txt ]; then
+          od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > /rails/storage/admin_password.txt
+          echo >> /rails/storage/admin_password.txt
+          RESET_ADMIN=1
+        fi
+        if [ ! -s /rails/storage/secret_key_base.txt ]; then
+          od -An -N64 -tx1 /dev/urandom | tr -d ' \n' > /rails/storage/secret_key_base.txt
+          echo >> /rails/storage/secret_key_base.txt
+        fi
+        chmod 600 /rails/storage/admin_password.txt /rails/storage/secret_key_base.txt
+        export SECRET_KEY_BASE=$(head -n 1 /rails/storage/secret_key_base.txt | tr -d ' \t\r')
+        ./bin/rails db:prepare
+        if [ "$RESET_ADMIN" = 1 ]; then
+          ADMIN_PW=$(head -n 1 /rails/storage/admin_password.txt | tr -d ' \t\r')
+          ./bin/rails runner "pw = '$ADMIN_PW'; admin = User.find_or_initialize_by(email: 'admin@admin.com'); admin.password = pw; admin.password_confirmation = pw; admin.is_admin = true; admin.save!"
+        fi
+        exec ./bin/docker-entrypoint ./bin/thrust ./bin/rails server
+    # Healthcheck: the login
+    # page must answer 200,
+    # probed with the image's
+    # curl (verified live:
+    # /sessions/new answers 200
+    # while / redirects to it
+    # with 302). The server
+    # takes about a minute to
+    # boot, so start_period is
+    # generous.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:80/sessions/new"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+
+x-app-meta:
+  web:
+    port: 19163
+    protocol: http
